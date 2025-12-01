@@ -1,0 +1,38 @@
+
+# Ignore data files
+data/
+*.csv
+*.xlsx
+*.zip
+*.rar
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+env/
+venv/
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Model artifacts
+models/
+*.h5
+*.pkl
+*.joblib
+
+# Temporary files
+.tmp/
+*.tmp
+
+notebooks/content.txt
+notebooks/content-2.txt

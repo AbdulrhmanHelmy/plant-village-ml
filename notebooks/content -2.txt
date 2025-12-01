@@ -1,0 +1,231 @@
+## 01_EDA_Baseline_Training_MobileNetV2.ipynb
+
+import tensorflow as tf
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Dense, GlobalAveragePooling2D
+from tensorflow.keras.applications import MobileNetV2 # New import
+import matplotlib.pyplot as plt
+import numpy as np
+from sklearn.metrics import f1_score, classification_report
+import pandas as pd
+import os
+
+# Set Paths
+DATA_DIR = '../data/'
+MODEL_SAVE_DIR = '../model/'
+os.makedirs(MODEL_SAVE_DIR, exist_ok=True) 
+
+TRAIN_DIR = os.path.join(DATA_DIR, 'train')
+VAL_DIR = os.path.join(DATA_DIR, 'val')
+IMAGE_SIZE = (224, 224) # Standard size for MobileNetV2
+BATCH_SIZE = 32
+
+print(f"Reading data from: {TRAIN_DIR} and {VAL_DIR}")
+
+# --- Section 1: Data Pipeline - Loading and Preprocessing ---
+# MobileNetV2 requires specific preprocessing (input range [-1, 1])
+datagen = ImageDataGenerator(
+    preprocessing_function=tf.keras.applications.mobilenet_v2.preprocess_input,
+)
+
+# Load Training Data
+train_generator = datagen.flow_from_directory(
+    TRAIN_DIR,
+    target_size=IMAGE_SIZE,
+    batch_size=BATCH_SIZE,
+    class_mode='categorical',
+    shuffle=True
+)
+
+# Load Validation Data
+val_generator = datagen.flow_from_directory(
+    VAL_DIR,
+    target_size=IMAGE_SIZE,
+    batch_size=BATCH_SIZE,
+    class_mode='categorical',
+    shuffle=False
+)
+
+NUM_CLASSES = train_generator.num_classes
+CLASS_NAMES = list(train_generator.class_indices.keys())
+
+print(f"Loaded {train_generator.samples} training images and {val_generator.samples} validation images.")
+print(f"Total number of classes: {NUM_CLASSES}")
+
+# --- Section 2: Exploratory Data Analysis (EDA) ---
+print("\n--- Class Distribution Analysis ---")
+class_labels = train_generator.classes
+class_counts = np.bincount(class_labels)
+
+plt.figure(figsize=(15, 6))
+plt.bar(CLASS_NAMES, class_counts)
+plt.xticks(rotation=90)
+plt.title('Class Distribution (Training Set)')
+plt.xlabel('Disease Class')
+plt.ylabel('Number of Images')
+plt.show()
+
+print("\n--- Displaying Sample Images ---")
+images, labels = next(train_generator)
+plt.figure(figsize=(10, 10))
+
+for i in range(9):
+    ax = plt.subplot(3, 3, i + 1)
+    # Note: Images are displayed after MobileNetV2 preprocessing (range [-1, 1])
+    # For accurate visual check, use: plt.imshow((images[i] * 0.5) + 0.5) 
+    # to revert back to [0, 1] range, but simpler form is used here:
+    plt.imshow((images[i] + 1) / 2) # Quick de-normalize for display
+    label_index = np.argmax(labels[i])
+    plt.title(CLASS_NAMES[label_index], fontsize=8)
+    plt.axis("off")
+plt.suptitle('9 Random Sample Images from Training Set', y=1.02)
+plt.show()
+
+# --- Section 3: Baseline Model (MobileNetV2) - Build, Train, Save ---
+print("\n--- Building MobileNetV2 Model (Transfer Learning Baseline) ---")
+
+# 1. Load the Pre-trained Base Model
+base_model = MobileNetV2(
+    input_shape=(IMAGE_SIZE[0], IMAGE_SIZE[1], 3),
+    include_top=False,
+    weights='imagenet'
+)
+
+# Freeze the base model layers
+base_model.trainable = False
+
+# 2. Create the New Classification Model (Head)
+model = Sequential([
+    base_model,
+    GlobalAveragePooling2D(),
+    Dense(128, activation='relu'),
+    Dense(NUM_CLASSES, activation='softmax') # New layer for PlantVillage
+])
+
+# 3. Compile the Model
+model.compile(
+    optimizer='adam',
+    loss='categorical_crossentropy',
+    metrics=['accuracy']
+)
+
+model.summary()
+
+# 4. Train the Model
+print("\n--- Starting MobileNetV2 Model Training (5 Epochs) ---")
+history = model.fit(
+    train_generator,
+    epochs=5,
+    validation_data=val_generator
+)
+
+# 5. Evaluate and Report Metrics
+print("\n--- Model Evaluation and F1-Score Calculation ---")
+val_loss, val_accuracy = model.evaluate(val_generator, verbose=0)
+
+val_generator.reset()
+y_pred_probs = model.predict(val_generator)
+y_pred_classes = np.argmax(y_pred_probs, axis=1)
+y_true_classes = val_generator.classes
+
+f1 = f1_score(y_true_classes, y_pred_classes, average='weighted')
+
+print(f"Validation Accuracy: {val_accuracy:.4f}")
+print(f"Validation F1-Score (Weighted): {f1:.4f}")
+
+report = classification_report(y_true_classes, y_pred_classes, target_names=CLASS_NAMES, output_dict=True)
+report_df = pd.DataFrame(report).transpose()
+
+print("\nDetailed Classification Report:")
+print(report_df)
+
+# 6. Save the Model and Class Names
+MODEL_FILE_NAME = 'mobilenetv2_baseline_model.keras'
+CLASSES_FILE_NAME = 'class_names.npy'
+
+# Save Model
+model.save(os.path.join(MODEL_SAVE_DIR, MODEL_FILE_NAME))
+print(f"\nModel successfully saved to: {MODEL_SAVE_DIR}{MODEL_FILE_NAME}")
+
+# Save Class Names (important for inference)
+np.save(os.path.join(MODEL_SAVE_DIR, CLASSES_FILE_NAME), CLASS_NAMES)
+print(f"Class names saved to: {MODEL_SAVE_DIR}{CLASSES_FILE_NAME}")
+
+## 02_Model_Inference.ipynb
+
+import tensorflow as tf
+import numpy as np
+from tensorflow.keras.preprocessing import image
+import matplotlib.pyplot as plt
+import os
+
+# Paths and Constants
+MODEL_SAVE_DIR = '../model/'
+MODEL_FILE_NAME = 'mobilenetv2_baseline_model.keras' # Updated model name
+CLASSES_FILE_NAME = 'class_names.npy'
+TEST_IMAGE_PATH = '../data/test_image.jpg' # You MUST change this path to your actual test image
+
+IMAGE_SIZE = (224, 224) 
+
+print(f"Attempting to load model from: {MODEL_SAVE_DIR}{MODEL_FILE_NAME}")
+
+# --- Section 1: Load Model and Class Information ---
+try:
+    # Load Model
+    loaded_model = tf.keras.models.load_model(os.path.join(MODEL_SAVE_DIR, MODEL_FILE_NAME))
+    print("Model loaded successfully.")
+    
+    # Load Class Names
+    CLASS_NAMES = np.load(os.path.join(MODEL_SAVE_DIR, CLASSES_FILE_NAME))
+    print(f"Loaded {len(CLASS_NAMES)} class names.")
+    
+except Exception as e:
+    print(f"ERROR: Could not load model or class names. Ensure '{MODEL_FILE_NAME}' and '{CLASSES_FILE_NAME}' exist in the 'model/' folder.")
+    print(f"Error details: {e}")
+
+# --- Section 2: Preprocess Single Image ---
+def preprocess_image(img_path, target_size):
+    # Load image
+    img = image.load_img(img_path, target_size=target_size)
+    # Convert to numpy array
+    img_array = image.img_to_array(img)
+    # Expand dimensions (add batch dimension)
+    img_array = np.expand_dims(img_array, axis=0)
+    
+    # IMPORTANT: Apply MobileNetV2 preprocessing (range [-1, 1])
+    img_array = tf.keras.applications.mobilenet_v2.preprocess_input(img_array) 
+    
+    return img_array
+
+print(f"\nPreprocessing image: {TEST_IMAGE_PATH}")
+try:
+    test_image_array = preprocess_image(TEST_IMAGE_PATH, IMAGE_SIZE)
+    print("Image preprocessed successfully.")
+except FileNotFoundError:
+    print(f"ERROR: Test image not found at '{TEST_IMAGE_PATH}'. Please check the path.")
+    exit()
+
+# --- Section 3: Run Inference and Display Results ---
+print("\n--- Running Inference ---")
+
+# Run prediction
+predictions = loaded_model.predict(test_image_array)
+
+# Get predicted class index and probability
+predicted_index = np.argmax(predictions[0])
+predicted_class = CLASS_NAMES[predicted_index]
+confidence = np.max(predictions[0])
+
+# Display image and result
+plt.figure(figsize=(6, 6))
+# Load and display the original image (for visualization only)
+original_img = image.load_img(TEST_IMAGE_PATH, target_size=IMAGE_SIZE)
+plt.imshow(original_img)
+plt.title(f"Predicted Class: {predicted_class}\nConfidence: {confidence*100:.2f}%", color='green', fontsize=12)
+plt.axis('off')
+plt.show()
+
+print(f"\nResult:")
+print(f"The model predicts the image belongs to the class: **{predicted_class}**")
+print(f"With confidence: {confidence*100:.2f}%")
